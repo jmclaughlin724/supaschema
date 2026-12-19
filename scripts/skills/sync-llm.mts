@@ -51,8 +51,18 @@ const preToolContextTools = [
   "WebSearch",
   "Write",
   "apply_patch",
+  "mcp__.*",
 ];
-const postToolContextTools = ["Bash", "Read", "Skill"];
+const postToolContextTools = [
+  "Bash",
+  "Read",
+  "Skill",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "apply_patch",
+  "mcp__.*",
+];
 const codexEditToolMatcher = codexToolMatcher(codexEditTools);
 const codexPreToolContextMatcher = codexToolMatcher(preToolContextTools);
 const codexPostToolContextMatcher = codexToolMatcher(postToolContextTools);
@@ -233,6 +243,7 @@ function claudeHookConfig(runner: Runner) {
           hooks: [
             {
               command: `${runner.commandString} hook generated-artifact-edit --runtime claude`,
+              onFailure: "block",
               statusMessage: "Checking supaschema generated-artifact policy",
               timeout: 10,
               type: "command",
@@ -811,7 +822,7 @@ function gitIgnoredFiles(targetRootPath: string, files: readonly string[]): Set<
     maxBuffer: GIT_CHECK_IGNORE_MAX_BUFFER,
   });
   if (result.error || (result.status !== 0 && result.status !== 1)) {
-    return new Set<string>();
+    throw result.error ?? new Error(`git check-ignore failed: ${result.stderr}`);
   }
   return new Set(result.stdout.split("\0").filter((entry) => entry.length > 0));
 }

@@ -33,7 +33,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch",
+        "matcher": "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -41,7 +41,8 @@
             "args": [
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-pre-tool-use.mts"
             ],
-            "statusMessage": "Checking required supaschema context",
+            "statusMessage": "Checking Supaschema command and edit safety",
+            "onFailure": "block",
             "timeout": 10
           }
         ]
@@ -60,6 +61,7 @@
               "claude"
             ],
             "statusMessage": "Checking supaschema generated-artifact policy",
+            "onFailure": "block",
             "timeout": 10
           }
         ]
@@ -67,7 +69,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Read|Skill",
+        "matcher": "Bash|Read|Skill|Write|Edit|MultiEdit|apply_patch|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -188,9 +190,24 @@
     ]
   },
   "permissions": {
-    "allow": ["Bash(git add:*)"],
-    "deny": ["Read(*.env)", "Bash(rm:*)", "Bash(curl:*)"],
-    "defaultMode": "bypassPermissions"
+    "deny": [
+      "Read(*.env)",
+      "Read(.env.*)",
+      "Bash(rm:*)",
+      "Bash(curl:*)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(gh pr merge *)",
+      "Bash(npm publish *)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings*.json)",
+      "Edit(/.codex/hooks.json)",
+      "Edit(/.codex/hooks/**)",
+      "Edit(/scripts/agent-hooks/**)",
+      "Edit(/tests/agent-hooks/**)"
+    ]
   },
   "worktree": {
     "bgIsolation": "none"

@@ -37,11 +37,11 @@ export function evaluateBashPolicy(
   }
   const command = commandFromPayload(input);
   if (!command.trim()) {
-    return allowResult();
+    return block("Bash requires a nonempty command.");
   }
   const analysis = parseShellCommand(command);
   if (analysis.errors.length > 0) {
-    return allowResult();
+    return block("Bash input could not be parsed. Use a complete, statically inspectable command.");
   }
   const secretArgumentResult = checkSecretArguments(analysis.invocations, env);
   if (secretArgumentResult.action === "block") {
@@ -510,17 +510,20 @@ function asciiDigit(character: string | undefined): boolean {
 function main(): void {
   try {
     const raw = readFileSync(0, "utf8");
-    const payload: unknown = raw.trim() ? JSON.parse(raw) : {};
-    const result = evaluateBashPolicy(isRecord(payload) ? payload : {});
+    const payload: unknown = JSON.parse(raw);
+    if (!isRecord(payload) || payload.tool_name !== "Bash") {
+      throw new Error("Expected a Bash hook event");
+    }
+    const result = evaluateBashPolicy(payload);
     if (result.action === "block") {
       process.stderr.write(`${result.message}\n`);
       process.exit(2);
     }
   } catch (error) {
     process.stderr.write(
-      `Agent hook warning: bash policy check crashed; no policy decision was made: ${error instanceof Error ? error.message : String(error)}\n`
+      `Bash policy check failed: ${error instanceof SyntaxError ? "invalid JSON" : "unable to establish safety"}\n`
     );
-    process.exit(1);
+    process.exit(2);
   }
 }
 

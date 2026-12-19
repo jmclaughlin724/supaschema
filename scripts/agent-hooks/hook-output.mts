@@ -115,8 +115,7 @@ export function shapeHookResult(
   return shaped(output, exitCode, stderr, false);
 }
 
-const defaultRemediation =
-  "Inspect the reported source and rerun the action. The crash made no policy decision.";
+const defaultRemediation = "Resolve the hook error and retry the action.";
 
 export function unexpectedFailureResult(
   eventName: string,
@@ -125,6 +124,12 @@ export function unexpectedFailureResult(
   details: HookFailureDetails = {}
 ): HookCheckResult {
   const diagnostic = structuredError(eventName, checkName, error, details);
+  if (eventName === "PreToolUse") {
+    return { deny: diagnostic, systemMessage: diagnostic };
+  }
+  if (decisionBlockEvents.has(eventName)) {
+    return { block: diagnostic, systemMessage: diagnostic };
+  }
   return { systemMessage: diagnostic };
 }
 
@@ -194,7 +199,7 @@ export function structuredError(
   const hookPath = diagnosticValue(details.hookPath ?? "unknown");
   const remediation = diagnosticValue(details.remediation ?? defaultRemediation);
   return [
-    "Agent hook warning: check crashed; no policy decision was made.",
+    "Agent hook check crashed.",
     `runtime=${diagnosticValue(details.runtime ?? "unknown")}`,
     `event=${eventName}`,
     `hook=${hookPath}`,

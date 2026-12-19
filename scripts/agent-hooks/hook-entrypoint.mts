@@ -5,12 +5,7 @@ import {
   unexpectedFailureResult,
   writeHookResult,
 } from "./hook-output.mts";
-import {
-  type HookPayload,
-  type HookRuntime,
-  hookRuntime,
-  hookRuntimeDisabled,
-} from "./hook-runtime.mts";
+import { type HookPayload, type HookRuntime, hookRuntime } from "./hook-runtime.mts";
 
 export interface HookEntrypointOptions {
   hookPath?: string;
@@ -32,34 +27,45 @@ export function runHookEntrypoint(
 ): never {
   const runtime = options.runtime ?? hookRuntime();
   const hookPath = options.hookPath ?? process.argv[1] ?? "unknown";
-  let shaped = disabledHookResult(eventName, runtime);
-  if (shaped === undefined) {
-    try {
-      const payload = readStdinJson();
-      options.validatePayload?.(payload, runtime, eventName);
-      shaped = handler(eventName, payload, {
-        ...options,
-        hookPath,
-        runtime,
-      });
-    } catch (error) {
-      shaped = shapeHookResult(
-        eventName,
-        unexpectedFailureResult(eventName, error, "hookInput", {
-          hookPath,
-          remediation: `Send one valid JSON object on stdin matching the ${eventName} hook schema.`,
-          runtime,
-        }),
-        runtime
-      );
+  let shaped: ShapedHookResult;
+  try {
+    const payload = readStdinJson();
+    if (
+      payload.hook_event_name !== eventName ||
+      typeof payload.session_id !== "string" ||
+      !payload.session_id.trim()
+    ) {
+      throw new Error("Expected the registered event and a nonempty session_id");
     }
+    if (
+      (eventName === "PreToolUse" ||
+        eventName === "PostToolUse" ||
+        eventName === "PostToolUseFailure") &&
+      (typeof payload.tool_name !== "string" ||
+        !payload.tool_name.trim() ||
+        !isHookPayload(payload.tool_input))
+    ) {
+      throw new Error("Expected a tool name and structured input");
+    }
+    options.validatePayload?.(payload, runtime, eventName);
+    shaped = handler(eventName, payload, {
+      ...options,
+      hookPath,
+      runtime,
+    });
+  } catch (error) {
+    shaped = shapeHookResult(
+      eventName,
+      unexpectedFailureResult(eventName, error, "hookInput", {
+        hookPath,
+        remediation: `Send one valid JSON object on stdin matching the ${eventName} hook schema.`,
+        runtime,
+      }),
+      runtime
+    );
   }
   writeHookResult(shaped);
   process.exit(shaped.exitCode);
-}
-
-function disabledHookResult(eventName: string, runtime: HookRuntime): ShapedHookResult | undefined {
-  return hookRuntimeDisabled(runtime) ? shapeHookResult(eventName, {}, runtime) : undefined;
 }
 
 function readStdinJson(): HookPayload {
@@ -71,10 +77,7 @@ function readStdinJson(): HookPayload {
   try {
     payload = JSON.parse(raw);
   } catch (error) {
-    throw new Error(
-      `hook stdin is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error }
-    );
+    throw new Error("hook stdin is not valid JSON", { cause: error });
   }
   if (!isHookPayload(payload)) {
     throw new Error("hook stdin must contain one JSON object");

@@ -39,6 +39,8 @@ advisor-plans/
 !.agents/prompts/supaschema-install.md
 !.agents/skills/
 .agents/skills/*
+!.agents/skills/verify/
+!.agents/skills/verify/**
 !.agents/skills/supaschema/
 !.agents/skills/supaschema/**
 !.agents/skills/supaschema-maintain/
@@ -54,13 +56,14 @@ advisor-plans/
 .claude/hooks/guards/*
 !.claude/hooks/guards/bash-policy-checks.mts
 !.claude/hooks/supaschema-source-hook.mts
-!.claude/hooks/sync-llm-on-claude-surface-change.mjs
 !.claude/rules/
 .claude/rules/*
 !.claude/rules/*.md
 !.claude/settings.json
 !.claude/skills/
 .claude/skills/*
+!.claude/skills/verify/
+!.claude/skills/verify/**
 !.claude/skills/supaschema/
 !.claude/skills/supaschema/**
 !.claude/skills/supaschema-maintain/
@@ -77,9 +80,7 @@ advisor-plans/
 !.codex/hooks/guards/
 .codex/hooks/guards/*
 !.codex/hooks/guards/bash-policy-checks.mts
-!.codex/hooks/general-guard.mjs
 !.codex/hooks/supaschema-source-hook.mts
-!.codex/hooks/sync-llm-on-claude-surface-change.mjs
 !.codex/rules/
 .codex/rules/*
 !.codex/rules/*.rules

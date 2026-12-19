@@ -38,12 +38,38 @@ export function commentFreeSource(
   context: { root: string }
 ): HookCheckResult {
   const toolName = payload?.tool_name;
-  if (!(typeof toolName === "string" && editTools.has(toolName))) {
+  if (typeof toolName !== "string") {
+    return { deny: "Missing tool identity." };
+  }
+  if (!editTools.has(toolName)) {
     return {};
   }
   const input = payload?.tool_input;
   if (!isRecord(input)) {
-    return {};
+    return { deny: "Missing edit input." };
+  }
+  if (toolName === "apply_patch") {
+    if (!stringField(input, "command")?.trim()) {
+      return { deny: "Missing patch command." };
+    }
+  } else if (!stringField(input, "file_path")?.trim()) {
+    return { deny: "Missing edit path." };
+  }
+  if (toolName === "Write" && typeof input.content !== "string") {
+    return { deny: "Missing write content." };
+  }
+  if (["Edit", "MultiEdit"].includes(toolName)) {
+    const edits = toolName === "MultiEdit" ? readArray(input.edits) : [input];
+    if (
+      !edits.length ||
+      edits.some(
+        (edit) =>
+          typeof stringField(edit, "old_string") !== "string" ||
+          typeof stringField(edit, "new_string") !== "string"
+      )
+    ) {
+      return { deny: "Missing edit text." };
+    }
   }
   const reason = addedCommentReason(toolName, input, context.root);
   return reason ? { deny: reason } : {};
@@ -263,7 +289,7 @@ function anchorText(line: string): string {
   return rest;
 }
 
-function patchCodeTargets(command: string, root: string): PatchTarget[] {
+export function patchCodeTargets(command: string, root: string): PatchTarget[] {
   const targets: PatchTarget[] = [];
   let current: PatchTarget | undefined;
   const flush = () => {
@@ -317,6 +343,12 @@ function hunkOperation(line: string, isAddFile: boolean): HunkOperation | undefi
 }
 
 function patchHeader(line: string, root: string): PatchHeader | undefined {
+  if (line.startsWith("*** Delete File: ")) {
+    return {
+      kind: "update",
+      rel: repoRelative(line.slice("*** Delete File: ".length).trim(), root),
+    };
+  }
   if (line.startsWith(addHeader)) {
     return { kind: "add", rel: repoRelative(line.slice(addHeader.length).trim(), root) };
   }

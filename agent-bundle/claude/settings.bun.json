@@ -18,6 +18,7 @@
         "hooks": [
           {
             "command": "./node_modules/.bin/supaschema hook generated-artifact-edit --runtime claude",
+            "onFailure": "block",
             "statusMessage": "Checking supaschema generated-artifact policy",
             "timeout": 10,
             "type": "command"

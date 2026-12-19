@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { HookPayload, HookRuntime } from "../../scripts/agent-hooks/hook-runtime.mts";
 
 const root = process.cwd();
 const originalStateDir = process.env.STATE_DIR;
 const governedToolMatcher =
-  "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch";
+  "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch|mcp__.*";
 
 afterEach(() => {
   if (originalStateDir === undefined) {
@@ -43,7 +44,7 @@ describe("registered hook topology", () => {
       governedToolMatcher
     );
     expect(matcherFor(settings, "PostToolUse", "context-post-tool-use.mts")).toBe(
-      "Bash|Read|Skill"
+      "Bash|Read|Skill|Write|Edit|MultiEdit|apply_patch|mcp__.*"
     );
     expect(matcherFor(settings, "PostToolUseFailure", "context-post-tool-use-failure.mts")).toBe(
       "Bash"
@@ -81,7 +82,9 @@ describe("registered hook topology", () => {
     expect(config.hooks.TaskCompleted).toBeUndefined();
     expect(config.hooks.WorktreeCreate).toBeUndefined();
     expect(matcherFor(config, "PreToolUse", "context-pre-tool-use.mts")).toBe(governedToolMatcher);
-    expect(matcherFor(config, "PostToolUse", "context-post-tool-use.mts")).toBe("Bash|Read|Skill");
+    expect(matcherFor(config, "PostToolUse", "context-post-tool-use.mts")).toBe(
+      "Bash|Read|Skill|Write|Edit|MultiEdit|apply_patch|mcp__.*"
+    );
     expect(matcherFor(config, "PreToolUse", "generated-artifact-edit")).toBe("apply_patch");
     expect(matcherFor(config, "PostToolUse", "hook schema-write")).toBe("apply_patch");
     expect(JSON.stringify(config.hooks.PostToolUse)).not.toContain("sync-llm");
@@ -172,39 +175,158 @@ describe("actual context hook entrypoints", () => {
     });
   });
 
-  it.each([".claude", ".codex"])(
-    "makes every already-loaded Codex hook family inert through %s wrappers",
-    { timeout: 20_000 },
-    async (runtimeRoot) => {
-      const stateDir = await mkdtemp(join(tmpdir(), "supa-hook-disabled-state-"));
-      const env = hookEnvironment("codex", { STATE_DIR: stateDir });
-      const hooks: readonly (readonly [hookName: string, stdout: string])[] = [
-        ["context-pre-tool-use.mts", ""],
-        ["context-session-start.mts", ""],
-        ["supaschema-source-hook.mts", ""],
-      ];
-
-      for (const [hookName, stdout] of hooks) {
-        const result = await runRawHook(join(root, runtimeRoot, "hooks", hookName), "", env);
-        expect(result).toEqual({ code: 0, stderr: "", stdout });
+  it.each<HookRuntime>(["claude", "codex"])(
+    "enforces %s project commands without a supplied evidence directory",
+    { timeout: 60_000 },
+    async (runtime) => {
+      const session = crypto.randomUUID();
+      const env = hookEnvironment(runtime, { CLAUDE_PROJECT_DIR: root });
+      Reflect.deleteProperty(env, "STATE_DIR");
+      const projectVariable = ["$", "{CLAUDE_PROJECT_DIR}"].join("");
+      const settings = JSON.parse(
+        await readFile(
+          join(root, runtime === "codex" ? ".codex/hooks.json" : ".claude/settings.json"),
+          "utf8"
+        )
+      );
+      const owned = join(root, "tests", `${session}.ts`);
+      const mcpFile = join(root, "tests", `${session}-mcp.ts`);
+      const shellFile = join(root, "tests", `${session}-shell.ts`);
+      const foreign = join(root, "tests", `${session}-foreign.ts`);
+      const stateFile = join(
+        root,
+        ".tmp",
+        "agent-hooks",
+        `${Buffer.from(session).toString("base64url")}.json`
+      );
+      const event = {
+        cwd: root,
+        session_id: session,
+        turn_id: "one",
+        tool_name: "Bash",
+        tool_input: { command: "npm test" },
+        tool_response: { exit_code: 1 },
+        last_assistant_message: "Tests passed.",
+        stop_hook_active: true,
+        hook_event_name: "PostToolUse",
+      };
+      const start = settings.hooks.PreToolUse[0].hooks[0];
+      const windowsCommand = runtime === "codex" && process.platform === "win32";
+      const malformed = spawnSync(
+        windowsCommand ? start.commandWindows : start.command,
+        (start.args ?? []).map((arg: string) => arg.replace(projectVariable, root)),
+        { cwd: root, env, input: "{", encoding: "utf8", shell: runtime === "codex" }
+      );
+      expect(malformed.status).toBe(0);
+      expect(hookOutput(malformed.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+      try {
+        await writeFile(foreign, "const bad = ;", { flag: "wx" });
+        await writeFile(owned, "const value = ;", { flag: "wx" });
+        const tool = runtime === "claude" ? "Write" : "apply_patch";
+        const write =
+          runtime === "claude"
+            ? { file_path: owned, content: "const value = ;" }
+            : {
+                command:
+                  "*** Begin Patch\n*** Update File: " +
+                  relative(root, owned) +
+                  "\n@@\n+const value = ;\n*** End Patch",
+              };
+        const ok = { exit_code: 0 };
+        const stop = { ...event, hook_event_name: "Stop" };
+        const success = { ...event, tool_response: ok };
+        const types = { ...success, tool_input: { command: "npm run typecheck" } };
+        const save = { ...success, tool_name: tool, tool_input: write };
+        const calls: [HookPayload, string][] = [
+          [event, ""],
+          [stop, "block"],
+          [{ ...event, hook_event_name: "UserPromptSubmit", turn_id: "two" }, ""],
+          [{ ...stop, turn_id: "two" }, "block"],
+          [success, ""],
+          [stop, ""],
+          [save, ""],
+          [stop, "block"],
+          [types, ""],
+          [stop, "block"],
+          [
+            {
+              ...event,
+              hook_event_name: "PreToolUse",
+              tool_name: "mcp__files__write",
+              tool_input: { token: "opaque" },
+            },
+            "deny",
+          ],
+          [
+            {
+              ...success,
+              tool_name: "mcp__files__write",
+              tool_input: { path: relative(root, mcpFile) },
+            },
+            "",
+          ],
+          [
+            {
+              ...success,
+              tool_input: {
+                command: `printf 1 > ${relative(root, shellFile).split(sep).join("/")}`,
+              },
+            },
+            "",
+          ],
+          [stop, "block"],
+          [success, ""],
+          [types, ""],
+          [stop, ""],
+          [stop, "block"],
+          [success, ""],
+          [types, ""],
+          [stop, ""],
+        ];
+        for (const [index, [payload, expected]] of calls.entries()) {
+          if (index === 11) {
+            await writeFile(mcpFile, "export const number = 1;", { flag: "wx" });
+          }
+          if (index === 12) {
+            await writeFile(shellFile, "1", { flag: "wx" });
+          }
+          if (index === 13) {
+            await writeFile(owned, "export const value = 1;");
+          }
+          if (index === 17) {
+            await writeFile(owned, "export const value = 2;");
+          }
+          const handler = settings.hooks[String(payload.hook_event_name)][0].hooks[0];
+          const result = spawnSync(
+            windowsCommand ? handler.commandWindows : handler.command,
+            (handler.args ?? []).map((arg: string) => arg.replace(projectVariable, root)),
+            {
+              cwd: root,
+              env,
+              input: JSON.stringify(payload),
+              encoding: "utf8",
+              shell: runtime === "codex",
+            }
+          );
+          expect(result.status, result.stderr).toBe(0);
+          const output = hookOutput(result.stdout);
+          expect(
+            output.decision ?? output.hookSpecificOutput?.permissionDecision ?? "",
+            String(index) + result.stdout
+          ).toBe(expected);
+        }
+        expect(JSON.parse(await readFile(stateFile, "utf8")).edits).toEqual([
+          owned,
+          mcpFile,
+          shellFile,
+        ]);
+      } finally {
+        await Promise.all(
+          [owned, mcpFile, shellFile, foreign, stateFile].map((file) => rm(file, { force: true }))
+        );
       }
-      expect(await readdir(stateDir)).toEqual([]);
     }
   );
-
-  it("makes malformed input visible without denying the event", { timeout: 20_000 }, async () => {
-    const stateDir = await mkdtemp(join(tmpdir(), "supa-hook-malformed-"));
-    const result = await runRawHook(
-      join(root, ".claude/hooks/context-pre-tool-use.mts"),
-      "{not-json",
-      hookEnvironment("claude", { STATE_DIR: stateDir })
-    );
-
-    expect(result.code).toBe(0);
-    const output = hookOutput(result.stdout);
-    expect(output.systemMessage).toContain("check crashed; no policy decision was made");
-    expect(output.hookSpecificOutput?.permissionDecision).toBeUndefined();
-  });
 
   it("runs silent SessionStart and SessionEnd lifecycle entrypoints", {
     timeout: 20_000,

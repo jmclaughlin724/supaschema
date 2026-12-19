@@ -40,9 +40,9 @@ Synchronization is explicit. No hook, lifecycle event, or Git hook runs the writ
 
 ## Hook registration projection
 
-- Source Claude and generated Codex register silent `SessionStart` and `SessionEnd`, prompt matching, subagent advisory context, and Stop verification-conflict checks.
-- Context `PreToolUse` uses `Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch` in both runtimes.
-- Context `PostToolUse` uses `Bash|Read|Skill`. Claude alone registers `PostToolUseFailure` for `Bash`.
+- Both runtimes register session lifecycle, prompt boundaries, subagent events and verification checks. Skill selection stays with the host.
+- The shared context handlers cover file edits, patches, MCP calls and shell commands. The source runner owns the decisions.
+- Claude records failed Bash attempts through `PostToolUseFailure`. Codex reports a nonzero result through `PostToolUse`.
 - Claude product hooks use `Write|Edit|MultiEdit|apply_patch`; Codex product hooks use `apply_patch`.
 - `WorktreeCreate` is not registered. No event registers agent-surface synchronization; a hook MUST NOT run `sync:llm`.
 - Codex commands resolve the repository with `git rev-parse --show-toplevel` and provide a Windows equivalent; they do not depend on undocumented project-root injection.

@@ -35,6 +35,7 @@ const curatedSkillSources = {
 
 function tempSurface(files: Record<string, string | Uint8Array>): string {
   const root = mkdtempSync(join(tmpdir(), "supa-sync-llm-"));
+  execFileSync("git", ["init"], { cwd: root });
   const sourceFiles = {
     "scripts/agent-hooks/hook-runtime.mts": hookRuntimeSource,
     "scripts/skills/agent-surface-manifest.mts": agentSurfaceManifestSource,
@@ -79,7 +80,7 @@ function claudeHookSettings() {
       PostToolUse: [
         {
           hooks: [claudeNodeHook(".claude/hooks/context-post-tool-use.mts")],
-          matcher: "Bash|Read|Skill",
+          matcher: "Bash|Read|Skill|Write|Edit|MultiEdit|apply_patch|mcp__.*",
         },
         {
           hooks: [claudeSupaschemaHook("schema-write")],
@@ -95,7 +96,7 @@ function claudeHookSettings() {
         {
           hooks: [claudeNodeHook(".claude/hooks/context-pre-tool-use.mts")],
           matcher:
-            "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch",
+            "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch|mcp__.*",
         },
         {
           hooks: [claudeSupaschemaHook("generated-artifact-edit")],
@@ -429,7 +430,6 @@ describe("sync:llm", () => {
       ".gitignore": ".agents/skills/local/\n.codex/hooks/local.mjs\n",
       "agent-bundle/INSTALL.md": "# Agent bundle install\n",
     });
-    execFileSync("git", ["init"], { cwd: root, stdio: "ignore" });
 
     syncAgentSurfaces({ root });
 

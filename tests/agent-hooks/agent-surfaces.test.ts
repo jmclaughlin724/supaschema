@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -347,6 +348,7 @@ codexExecPolicy: |
 
 async function seedSurfaceRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "supa-agent-surfaces-"));
+  execFileSync("git", ["init"], { cwd: root });
   await seedRequiredAgentBundleInputs(root);
   await write(root, ".claude/skills/supaschema/references/workflow.md", "workflow\n");
   await write(root, ".claude/skills/upstream/SKILL.md", "upstream skill\n");
