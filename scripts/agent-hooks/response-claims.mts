@@ -1,4 +1,4 @@
-import { currentTurnState, type EvidenceEntry, type SessionState } from "./state.mts";
+import { type SessionState, sessionDigest } from "./state.mts";
 
 const wordSegmenter = new Intl.Segmenter("en", { granularity: "word" });
 
@@ -26,18 +26,28 @@ export function verificationClaimConflict(
   message: unknown,
   state: SessionState
 ): { id: string; message: string } | undefined {
-  const claims = claimedVerificationDomains(message);
-  if (claims.length === 0) {
+  const claims = new Set(claimedVerificationDomains(message));
+  if (state.edits.length > 0) {
+    claims.add("test");
+    claims.add("typecheck");
+  }
+  if (claims.size === 0) {
     return;
   }
-  const evidence = currentTurnState(state).evidence;
-  const contradicted = claims.filter((domain) => unresolvedFailure(evidence, domain));
+  const digest = sessionDigest(state);
+  const evidence = Object.values(state.turns)
+    .flatMap((turn) => turn.evidence)
+    .sort((a, b) => a.at.localeCompare(b.at));
+  const contradicted = [...claims].filter((domain) => {
+    const latest = evidence.findLast((item) => item.domain === domain);
+    return latest?.outcome !== "success" || latest.digest !== digest;
+  });
   if (contradicted.length === 0) {
     return;
   }
   return {
     id: "verification-claim-conflict",
-    message: `The response claims successful verification while unresolved failure evidence remains for: ${contradicted.join(", ")}. Report the failure honestly, record a later successful result, or remove the success claim.`,
+    message: `Missing current successful verification for ${contradicted.join(", ")}. Run the applicable checks against the final session edits. Use npm test and npm run typecheck for source edits. Correct unsupported claims.`,
   };
 }
 
@@ -317,14 +327,4 @@ function clauseBoundary(value: string): boolean {
     value === "?" ||
     value === "•"
   );
-}
-
-function unresolvedFailure(evidence: readonly EvidenceEntry[], domain: string): boolean {
-  let latestOutcome = "";
-  for (const item of evidence) {
-    if (item.domain === domain) {
-      latestOutcome = item.outcome;
-    }
-  }
-  return latestOutcome === "failure";
 }

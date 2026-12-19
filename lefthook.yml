@@ -4,20 +4,8 @@
 # existing lint/typecheck/guard suite at the developer boundary so failures
 # are caught before CI.
 #
-# Bypass for an emergency commit with `LEFTHOOK=0 git commit ...` or
-# `git commit --no-verify`.
-
-# pre-commit is piped (lefthook: run jobs sequentially, stop when one fails;
-# no stdio is chained between jobs) so the sync job observes the formatters'
-# output and is skipped when formatting fails. The formatters reflow .claude/**
-# sources and re-stage them via stage_fixed; the trailing writer refreshes and
-# stages generated mirrors from those final canonical bytes.
-#
-# The sync job refuses to run while generator input sources carry unstaged
-# edits or untracked files: regenerating from the working tree would stage
-# mirrors whose canonical sources are not in the commit. It then stages only
-# generator-owned output trees; self-sourced inputs (agent-bundle/INSTALL.md,
-# skills/README.md, .agents/prompts) are never staged by the hook.
+# Run npm run sync:llm explicitly after changing canonical agent sources.
+# The pre-push guard detects drift. Correct failing checks before retrying.
 
 pre-commit:
   piped: true

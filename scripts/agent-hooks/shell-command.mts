@@ -59,11 +59,31 @@ const maxNestedShellDepth = 6;
 const maxInvocations = 256;
 const shellExecutables = new Set(["bash", "dash", "ksh", "sh", "zsh"]);
 
-export function parseShellCommand(source: unknown): ShellAnalysis {
+export function parseShellCommand(source: unknown, writes?: Set<string>): ShellAnalysis {
   const state: ShellState = { errors: [], invocations: [], seenScripts: new WeakSet() };
   const script = parse(String(source ?? ""));
   collectScript(script, emptyContext(), state);
   expandStaticExecutors(state);
+  if (!writes) {
+    return { errors: state.errors, invocations: state.invocations, script };
+  }
+  for (const invocation of state.invocations) {
+    const exe = executableName(invocation.executable);
+    const args = invocation.arguments.map(staticWordValue);
+    const outputs = invocation.redirections.flatMap((redirect) =>
+      redirect.type === "Redirect" && redirect.operator.includes(">")
+        ? [staticWordValue(redirect.target)]
+        : []
+    );
+    if (["mv", "cp", "tee", "touch", "rm", "truncate"].includes(exe)) {
+      outputs.push(...(exe === "cp" ? args.slice(-1) : args));
+    }
+    for (const arg of outputs) {
+      if (arg && !arg.startsWith("-")) {
+        writes.add(arg);
+      }
+    }
+  }
   return { errors: state.errors, invocations: state.invocations, script };
 }
 

@@ -17,3 +17,15 @@
 
 # Release workflow.
 /.github/workflows/release.yml  @jmclaughlin724
+
+# Source guardrails and the generated agent contracts.
+/.claude/               @jmclaughlin724
+/.codex/                @jmclaughlin724
+/.agents/               @jmclaughlin724
+/scripts/agent-hooks/   @jmclaughlin724
+/scripts/guards/        @jmclaughlin724
+/scripts/skills/        @jmclaughlin724
+/tests/agent-hooks/     @jmclaughlin724
+/agent-bundle/          @jmclaughlin724
+/lefthook.yml           @jmclaughlin724
+/REVIEW.md              @jmclaughlin724

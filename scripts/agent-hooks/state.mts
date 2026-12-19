@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { HookPayload } from "./hook-runtime.mts";
 
 export interface EvidenceEntry {
   at: string;
+  digest: string;
   domain: string;
   outcome: "failure" | "success";
 }
@@ -17,6 +18,7 @@ export interface TurnState {
 export interface SessionState {
   createdAt: string;
   currentTurnId: string;
+  edits: string[];
   sessionId: string;
   turnSequence: number;
   turns: Record<string, TurnState>;
@@ -60,22 +62,15 @@ const lockInitializationGraceMs = 1000;
 const lockPollMs = 20;
 const lockTimeoutMs = 8000;
 const sessionEndLockTimeoutMs = 500;
-const stateTtlMs = 24 * 60 * 60 * 1000;
-const maxTurns = 20;
-const maxEvidenceEntries = 50;
 const directoryMode = 0o700;
 const fileMode = 0o600;
 
 function stateDir(): string {
   const configured = process.env.STATE_DIR;
   if (typeof configured !== "string" || configured.length === 0) {
-    throw new Error("persistent hook state is not configured");
+    return path.resolve(import.meta.dirname, "../../.tmp/agent-hooks");
   }
   return path.resolve(configured);
-}
-
-function statePersistenceEnabled(): boolean {
-  return typeof process.env.STATE_DIR === "string" && process.env.STATE_DIR.length > 0;
 }
 
 export function sessionStatePath(payload: HookPayload): string {
@@ -99,10 +94,11 @@ function validateSessionId(id: string): string {
 }
 
 export function readSessionState(payload: HookPayload): SessionState {
-  if (!statePersistenceEnabled()) {
-    return emptyState(sessionId(payload));
+  const record = readStateRecord(payload);
+  if (record.warning) {
+    throw new Error(record.warning);
   }
-  return readStateRecord(payload).state;
+  return record.state;
 }
 
 export function inspectSessionState(payload: HookPayload): {
@@ -110,9 +106,6 @@ export function inspectSessionState(payload: HookPayload): {
   state: SessionState;
   warning?: string;
 } {
-  if (!statePersistenceEnabled()) {
-    return { found: false, state: emptyState(sessionId(payload)) };
-  }
   const record = readStateRecord(payload, { repairFileMode: false });
   return {
     found: record.found,
@@ -128,12 +121,11 @@ export function withSessionState<Value>(
     metadata: SessionStateMetadata
   ) => SessionStateUpdate<Value> | undefined
 ): Value | undefined {
-  if (!statePersistenceEnabled()) {
-    const result = callback(emptyState(sessionId(payload)), {});
-    return result?.value;
-  }
   return withSessionLock(payload, (lock) => {
     const record = readStateRecord(payload);
+    if (record.warning) {
+      throw new Error(record.warning);
+    }
     const before = JSON.stringify(record.state);
     const result = callback(record.state, { warning: record.warning });
     const next = normalizeState(result?.state ?? record.state, sessionId(payload));
@@ -147,11 +139,14 @@ export function withSessionState<Value>(
 }
 
 export function refreshSessionState(payload: HookPayload): void {
-  if (!statePersistenceEnabled()) {
-    return;
-  }
-  discardSupersededLockOwners(payload);
   withSessionLock(payload, (lock) => {
+    const record = readStateRecord(payload);
+    if (record.warning) {
+      throw new Error(record.warning);
+    }
+    if (record.found) {
+      return;
+    }
     const state = emptyState(sessionId(payload));
     state.updatedAt = now();
     writeStateFile(sessionStatePath(payload), state, lock.assertOwned);
@@ -159,13 +154,19 @@ export function refreshSessionState(payload: HookPayload): void {
 }
 
 export function clearSessionState(payload: HookPayload): void {
-  if (!statePersistenceEnabled()) {
-    return;
-  }
   withSessionLock(
     payload,
     (lock) => {
       lock.assertOwned();
+      const state = readSessionState(payload);
+      if (
+        state.edits.length ||
+        Object.values(state.turns).some((turn) =>
+          turn.evidence.some((item) => item.outcome === "failure")
+        )
+      ) {
+        return;
+      }
       unlinkIfPresent(sessionStatePath(payload));
     },
     sessionEndLockTimeoutMs
@@ -178,8 +179,7 @@ export function beginTurnState(payload: HookPayload, state: SessionState): TurnS
     state.turnSequence += 1;
   }
   state.currentTurnId = validateStateKey(id);
-  state.turns[state.currentTurnId] = emptyTurn();
-  pruneTurns(state);
+  state.turns[state.currentTurnId] ??= emptyTurn();
   return currentTurnState(state);
 }
 
@@ -213,18 +213,22 @@ export function normalizeState(value: unknown, expectedSessionId = "default"): S
       ? validateStateKey(source.currentTurnId)
       : fallbackTurnId;
   turns[currentTurnId] ??= emptyTurn();
-  const boundedTurns = Object.fromEntries(Object.entries(turns).slice(-maxTurns));
-  if (!boundedTurns[currentTurnId]) {
-    delete boundedTurns[Object.keys(boundedTurns)[0]];
-    boundedTurns[currentTurnId] = turns[currentTurnId];
+  const edits = source.edits ?? [];
+  if (
+    !(
+      Array.isArray(edits) &&
+      edits.every((edit): edit is string => typeof edit === "string" && path.isAbsolute(edit))
+    )
+  ) {
+    throw new Error("invalid session edit paths");
   }
-  trimEvidence(boundedTurns);
   return {
     createdAt: timestamp(source.createdAt) ?? now(),
     currentTurnId,
     sessionId: session,
     turnSequence: nonNegativeInteger(source.turnSequence),
-    turns: boundedTurns,
+    edits,
+    turns,
     updatedAt: timestamp(source.updatedAt) ?? now(),
   };
 }
@@ -239,8 +243,24 @@ export function addEvidence(
     return;
   }
   const turn = currentTurnState(state);
-  turn.evidence.push({ at: now(), domain, outcome });
-  trimEvidence(state.turns);
+  turn.evidence.push({ at: now(), domain, outcome, digest: sessionDigest(state) });
+}
+
+export function sessionDigest(state: SessionState): string {
+  const digest = createHash("sha256");
+  for (const file of state.edits.toSorted((a, b) => a.localeCompare(b))) {
+    digest.update(file).update("\0");
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) {
+      digest.update("deleted");
+    } else if (stat.isFile()) {
+      digest.update(createHash("sha256").update(fs.readFileSync(file)).digest());
+    } else {
+      throw new Error("Session edit no longer resolves to a regular file");
+    }
+    digest.update("\0");
+  }
+  return digest.digest("hex");
 }
 
 function readStateRecord(
@@ -260,9 +280,6 @@ function readStateRecord(
   try {
     const parsed: unknown = JSON.parse(raw);
     assertPersistedState(parsed, sessionId(payload));
-    if (Date.now() - Date.parse(parsed.updatedAt) > stateTtlMs) {
-      return { found: true, needsRepair: true, state: emptyState(sessionId(payload)) };
-    }
     if (repairFileMode) {
       fs.chmodSync(file, fileMode);
     }
@@ -285,7 +302,7 @@ function malformedState(payload: HookPayload, file: string, category: string): S
     found: true,
     needsRepair: true,
     state: emptyState(sessionId(payload)),
-    warning: `Hook state warning: ignored ${category} in ${path.basename(file)} and continued with empty state.`,
+    warning: `Hook state error: ${category} in ${path.basename(file)}. Restore the session evidence before retrying.`,
   };
 }
 
@@ -312,6 +329,7 @@ function emptyState(id: string): SessionState {
   return {
     createdAt: time,
     currentTurnId: fallbackTurnId,
+    edits: [],
     sessionId: id,
     turnSequence: 0,
     turns: { [fallbackTurnId]: emptyTurn(time) },
@@ -327,11 +345,14 @@ function normalizeTurns(value: unknown): Record<string, TurnState> {
   if (!isRecord(value)) {
     return {};
   }
-  const entries = Object.entries(value).slice(-maxTurns);
+  const entries = Object.entries(value);
   const turns: Record<string, TurnState> = {};
   for (const [rawId, rawTurn] of entries) {
     const id = validateStateKey(rawId);
-    const turn = isRecord(rawTurn) ? rawTurn : {};
+    if (!isRecord(rawTurn)) {
+      throw new Error("invalid persisted turn");
+    }
+    const turn = rawTurn;
     turns[id] = {
       createdAt: timestamp(turn.createdAt) ?? now(),
       evidence: normalizeEvidence(turn.evidence),
@@ -342,40 +363,19 @@ function normalizeTurns(value: unknown): Record<string, TurnState> {
 
 function normalizeEvidence(value: unknown): EvidenceEntry[] {
   if (!Array.isArray(value)) {
-    return [];
+    throw new Error("invalid evidence collection");
   }
-  return value.slice(-maxEvidenceEntries).flatMap((item: unknown): EvidenceEntry[] => {
+  return value.map((item: unknown): EvidenceEntry => {
     const entry = isRecord(item) ? item : {};
     const at = timestamp(entry.at);
     const domain = identifier(entry.domain);
     const outcome = entry.outcome === "success" || entry.outcome === "failure" ? entry.outcome : "";
-    return at && domain && outcome ? [{ at, domain, outcome }] : [];
-  });
-}
-
-function trimEvidence(turns: Record<string, TurnState>): void {
-  let remaining = maxEvidenceEntries;
-  const entries = Object.entries(turns);
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const turn = entries[index][1];
-    const evidence = Array.isArray(turn.evidence) ? turn.evidence : [];
-    turn.evidence = evidence.slice(-remaining);
-    remaining -= turn.evidence.length;
-    if (remaining === 0) {
-      for (let earlier = 0; earlier < index; earlier += 1) {
-        entries[earlier][1].evidence = [];
-      }
-      break;
+    if (!(at && domain && outcome)) {
+      throw new Error("invalid evidence entry");
     }
-  }
-}
-
-function pruneTurns(state: SessionState): void {
-  const entries = Object.entries(state.turns);
-  if (entries.length <= maxTurns) {
-    return;
-  }
-  state.turns = Object.fromEntries(entries.slice(-maxTurns));
+    const digest = typeof entry.digest === "string" ? entry.digest : "";
+    return { at, digest, domain, outcome };
+  });
 }
 
 function writeStateFile(file: string, state: SessionState, assertOwned: () => void): void {
@@ -544,29 +544,6 @@ function lockArtifactIsRecent(file: string): boolean {
     }
     throw error;
   }
-}
-
-function discardSupersededLockOwners(payload: HookPayload): void {
-  const lockPath = `${sessionStatePath(payload)}.lock`;
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(lockPath, { withFileTypes: true });
-  } catch (error) {
-    if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") {
-      return;
-    }
-    throw error;
-  }
-  for (const entry of entries) {
-    if (!entry.isFile()) {
-      continue;
-    }
-    const ownerPath = path.join(lockPath, entry.name);
-    if (readLockOwner(ownerPath, entry.name)) {
-      unlinkOwnerReclaimedConcurrently(ownerPath);
-    }
-  }
-  removeDirectoryIfEmpty(lockPath);
 }
 
 function readLockOwner(ownerPath: string, ownerName: string): LockOwner | null | undefined {

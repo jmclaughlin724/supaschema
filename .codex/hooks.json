@@ -11,7 +11,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Bash|Read|Skill"
+        "matcher": "Bash|Read|Skill|Write|Edit|MultiEdit|apply_patch|mcp__.*"
       },
       {
         "hooks": [
@@ -37,7 +37,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch"
+        "matcher": "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch|mcp__.*"
       },
       {
         "hooks": [

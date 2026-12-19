@@ -88,10 +88,10 @@ const consumerClaudeSettingsFiles = ["npm", "pnpm", "yarn", "bun"].map(
   (packageManager) => `agent-bundle/claude/settings.${packageManager}.json`
 );
 const contextPreToolMatcher =
-  "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch";
+  "Agent|Bash|Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Task|WebFetch|WebSearch|Write|apply_patch|mcp__.*";
 const claudeEditToolMatcher = "Write|Edit|MultiEdit|apply_patch";
 const codexEditToolMatcher = "apply_patch";
-const contextPostToolMatcher = "Bash|Read|Skill";
+const contextPostToolMatcher = "Bash|Read|Skill|Write|Edit|MultiEdit|apply_patch|mcp__.*";
 
 function assertLabeledCommandHandlers(value: unknown, owner: string): void {
   const invalid = hookHandlers(value).filter(
@@ -110,6 +110,11 @@ function assertLabeledCommandHandlers(value: unknown, owner: string): void {
 function assertClaudeSettings(claudeSettings: unknown, root: string): void {
   const settingsText = JSON.stringify(claudeSettings);
   const claudeHandlers = hookHandlers(claudeSettings);
+  const preHandlers = hookHandlers(at(claudeSettings, "hooks", "PreToolUse"));
+  assert(
+    preHandlers.length > 0 && preHandlers.every((handler) => handler.onFailure === "block"),
+    "Every Claude prevention handler must block on failure"
+  );
   assertLabeledCommandHandlers(claudeSettings, ".claude/settings.json");
   const claudeRegisteredHookPaths = [
     ...sourceRepoClaudeRegisteredHookPaths,
@@ -524,46 +529,15 @@ export function check(root = ROOT) {
     sourceRepoAgentRuntimeFiles.every((file) => exists(file, root)),
     `source-repo agent hook runtime is incomplete; missing ${sourceRepoAgentRuntimeFiles.filter((file) => !exists(file, root)).join(", ")}`
   );
-  const hookEntrypointText = readText("scripts/agent-hooks/hook-entrypoint.mts", root);
-  const hookRuntimeText = readText("scripts/agent-hooks/hook-runtime.mts", root);
   const hookRunnerText = readText("scripts/agent-hooks/runner.mts", root);
-  const hookStateText = readText("scripts/agent-hooks/state.mts", root);
-  const sessionLifecycleText = readText("scripts/agent-hooks/session-lifecycle.mts", root);
-  const sourceHookText = readText(".claude/hooks/supaschema-source-hook.mts", root);
-  const agentMcpText = readText("services/agent-mcp/supaschema_agent_mcp/server.py", root);
   const codexRuntimeConfig = parseToml(readText(".codex/config.toml", root));
   assert(
-    at(codexRuntimeConfig, "features", "hooks") === false,
-    ".codex/config.toml must keep native Codex hooks disabled"
+    at(codexRuntimeConfig, "features", "hooks") === true,
+    ".codex/config.toml must enable native Codex hooks"
   );
   assert(
-    hookRuntimeText.includes("process.env.CODEX_THREAD_ID") &&
-      hookRuntimeText.includes('return runtime === "codex"') &&
-      hookEntrypointText.includes("disabledHookResult") &&
-      hookEntrypointText.indexOf("disabledHookResult") <
-        hookEntrypointText.indexOf("readStdinJson"),
-    "the shared hook entrypoint must disable an active Codex runtime before reading hook input"
-  );
-  assert(
-    [hookEntrypointText, sourceHookText].every((source) =>
-      source.includes("hookRuntimeDisabled")
-    ) &&
-      [hookEntrypointText, hookRunnerText, sessionLifecycleText, sourceHookText].every(
-        (source) => !source.includes(".codex/config.toml")
-      ),
-    "every active hook family must delegate Codex hook-disable enforcement to hook-runtime.mts"
-  );
-  assert(
-    sourceHookText.indexOf("hookRuntimeDisabled") < sourceHookText.indexOf("existsSync(cli)"),
-    "the standalone source hook must disable Codex before filesystem reads or subprocesses"
-  );
-  assert(
-    !(
-      hookStateText.includes(".tmp/agent-hooks") ||
-      hookStateText.includes("defaultStateDir") ||
-      agentMcpText.includes("STATE_DIR")
-    ),
-    "repository hook and MCP owners must not synthesize persistent hook state"
+    !readText("services/agent-mcp/supaschema_agent_mcp/server.py", root).includes("STATE_DIR"),
+    "the MCP service must not control hook evidence"
   );
   for (const lifecycleEntrypoint of sessionLifecycleEntrypoints) {
     const entrypointText = readText(lifecycleEntrypoint, root);

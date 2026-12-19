@@ -8,11 +8,7 @@ import {
   unexpectedFailureResult,
   writeHookResult,
 } from "../../scripts/agent-hooks/hook-output.mts";
-import {
-  type HookRuntime,
-  hookRuntime,
-  hookRuntimeDisabled,
-} from "../../scripts/agent-hooks/hook-runtime.mts";
+import { type HookRuntime, hookRuntime } from "../../scripts/agent-hooks/hook-runtime.mts";
 
 const hookPath = fileURLToPath(import.meta.url);
 const root = resolve(dirname(hookPath), "..", "..");
@@ -21,9 +17,6 @@ const explicitRuntime = sourceHookRuntime(process.argv.slice(2));
 const runtime = hookRuntime(hookPath, explicitRuntime);
 
 try {
-  if (hookRuntimeDisabled(runtime)) {
-    process.exit(0);
-  }
   if (!existsSync(cli)) {
     const npm = npmInvocation(["run", "build", "--silent"]);
     const result = spawnSync(npm.command, npm.args, {

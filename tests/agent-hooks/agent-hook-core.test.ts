@@ -202,21 +202,21 @@ describe("narrow Bash enforcement", () => {
       evaluate("if false; then true; elif true; then rm -rf /; fi", { env, root }).action
     ).toBe("block");
     expect(evaluate("{ rm -rf /; } > /dev/null", { env, root }).action).toBe("block");
-    expect(evaluate('rm -rf / "unterminated', { env, root })).toEqual({ action: "allow" });
+    expect(evaluate('rm -rf / "unterminated', { env, root }).action).toBe("block");
     expect(evaluate("rm -rf .tmp/cache", { env, root })).toEqual({ action: "allow" });
     expect(evaluate("rm -r /", { env, root })).toEqual({ action: "allow" });
     expect(evaluate("rm -f /", { env, root })).toEqual({ action: "allow" });
-    expect(evaluate("rm -rf 'unterminated", { env, root })).toEqual({ action: "allow" });
+    expect(evaluate("rm -rf 'unterminated", { env, root }).action).toBe("block");
   });
 });
 
 describe("structured verification conflicts", () => {
-  it("blocks only a success claim contradicted by the latest matching failure", async () => {
+  it("requires a successful result for every verification claim", async () => {
     const fixture = await hookFixture();
     process.env.STATE_DIR = fixture.stateDir;
     const sessionId = "verification-conflict";
 
-    expect((await stop(sessionId, "Tests passed.", fixture)).output).toEqual({});
+    expect((await stop(sessionId, "Tests passed.", fixture)).output.decision).toBe("block");
     await failedCommand(sessionId, "npm test", fixture);
     expect((await stop(sessionId, "Tests failed; the error remains.", fixture)).output).toEqual({});
     expect(
@@ -244,7 +244,7 @@ describe("structured verification conflicts", () => {
     };
 
     await handleAgentHookEvent("PostToolUse", payload, options);
-    expect((await stop(sessionId, "Tests passed.", fixture)).output).toEqual({});
+    expect((await stop(sessionId, "Tests passed.", fixture)).output.decision).toBe("block");
 
     await handleAgentHookEvent(
       "PostToolUse",
@@ -423,7 +423,7 @@ describe("minimal private hook state", () => {
     expect(existsSync(lockDirectory)).toBe(false);
   });
 
-  it("discards a superseded lock owner when the session restarts", async () => {
+  it("reclaims an abandoned lock when the session restarts", async () => {
     const fixture = await hookFixture();
     process.env.STATE_DIR = fixture.stateDir;
     const payload = { session_id: "superseded-owner-lock" };
@@ -432,7 +432,7 @@ describe("minimal private hook state", () => {
     await mkdir(lockDirectory, { mode: 0o700, recursive: true });
     await writeFile(
       join(lockDirectory, `owner-${token}.json`),
-      `${JSON.stringify({ acquiredAt: new Date().toISOString(), pid: process.pid, token })}\n`,
+      `${JSON.stringify({ acquiredAt: new Date().toISOString(), pid: 2_147_483_647, token })}\n`,
       { mode: 0o600 }
     );
 
@@ -464,7 +464,7 @@ describe("minimal private hook state", () => {
     );
 
     expect(result.output.systemMessage).toContain("invalid session state lock owner");
-    expect(result.output.hookSpecificOutput?.permissionDecision).toBeUndefined();
+    expect(result.output.hookSpecificOutput?.permissionDecision).toBe("deny");
     expect(existsSync(join(lockDirectory, "unexpected"))).toBe(true);
   });
 
@@ -578,12 +578,12 @@ describe("minimal private hook state", () => {
     const malformedRecord = inspectSessionState(malformed);
 
     expect(malformedRecord.found).toBe(true);
-    expect(malformedRecord.warning).toContain("ignored invalid JSON");
+    expect(malformedRecord.warning).toContain("invalid JSON");
     expect(malformedRecord.state.sessionId).toBe(malformed.session_id);
     expect(inspectSessionState({ session_id: "missing-inspection" }).found).toBe(false);
   });
 
-  it("expires state after 24 hours and treats malformed state as empty with a warning", async () => {
+  it("preserves unresolved evidence after 24 hours and rejects corrupt state without overwriting it", async () => {
     const fixture = await hookFixture();
     process.env.STATE_DIR = fixture.stateDir;
     const expired = { session_id: "expired-state" };
@@ -604,9 +604,7 @@ describe("minimal private hook state", () => {
       },
       fixture.options
     );
-    expect(Date.parse(JSON.parse(await readFile(expiredFile, "utf8")).updatedAt)).toBeGreaterThan(
-      Date.parse(expiredValue.updatedAt)
-    );
+    expect(JSON.parse(await readFile(expiredFile, "utf8")).updatedAt).toBe(expiredValue.updatedAt);
 
     const malformed = { session_id: "malformed-state" };
     const malformedFile = sessionStatePath(malformed);
@@ -621,13 +619,11 @@ describe("minimal private hook state", () => {
       },
       fixture.options
     );
-    expect(result.output.systemMessage).toContain("ignored invalid JSON");
-    expect(JSON.parse(await readFile(malformedFile, "utf8"))).toMatchObject({
-      sessionId: malformed.session_id,
-    });
+    expect(result.output.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(await readFile(malformedFile, "utf8")).toBe("{not-json");
   });
 
-  it("bounds state to 20 turns and 50 evidence entries", () => {
+  it("preserves all unresolved failures across long sessions", () => {
     const at = new Date().toISOString();
     const turns = Object.fromEntries(
       Array.from({ length: 25 }, (_, turnIndex) => [
@@ -654,8 +650,8 @@ describe("minimal private hook state", () => {
       "bounded"
     );
 
-    expect(Object.keys(state.turns)).toHaveLength(20);
-    expect(Object.values(state.turns).flatMap((turn) => turn.evidence)).toHaveLength(50);
+    expect(Object.keys(state.turns)).toHaveLength(25);
+    expect(Object.values(state.turns).flatMap((turn) => turn.evidence)).toHaveLength(100);
     expect(state.turns).toHaveProperty("turn-24");
   });
 
@@ -674,7 +670,7 @@ describe("minimal private hook state", () => {
       handleSessionLifecycleEvent("SessionStart", { ...payload, source: "resume" }, fixture.options)
         .stdout
     ).toBe("");
-    expect(readSessionState(payload).turnSequence).toBe(0);
+    expect(readSessionState(payload).turnSequence).toBe(9);
     expect(handleSessionLifecycleEvent("SessionEnd", payload, fixture.options).stdout).toBe("");
     expect(existsSync(sessionStatePath(payload))).toBe(false);
   });
@@ -704,6 +700,7 @@ async function hookFixture(): Promise<HookFixture> {
   const fastmcpSkill = join(root, ".claude", "skills", "fastmcp", "SKILL.md");
   const codexFastmcpSkill = join(root, ".agents", "skills", "fastmcp", "SKILL.md");
   await Promise.all([
+    writeFile(join(root, "package.json"), await readFile(join(repositoryRoot, "package.json"))),
     mkdir(dirname(fastmcpSkill), { recursive: true }),
     mkdir(dirname(codexFastmcpSkill), { recursive: true }),
   ]);

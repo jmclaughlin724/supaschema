@@ -452,10 +452,6 @@ function helpOrVersion(args: readonly string[]): boolean {
 }
 
 function packageScripts(root: string): Record<string, unknown> {
-  try {
-    const manifest: unknown = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-    return recordOf(recordOf(manifest).scripts);
-  } catch {
-    return {};
-  }
+  const manifest: unknown = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  return recordOf(recordOf(manifest).scripts);
 }
